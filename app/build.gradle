@@ -1,0 +1,34 @@
+plugins { id 'com.android.application'; id 'org.jetbrains.kotlin.android' }
+
+// The signing key lives outside this folder. Without it, build the debug version.
+def keyFile = file(System.getenv('ALITAPTAP_KEYSTORE_PROPERTIES') ?: "${System.getProperty('user.home')}/Documents/.secrets/Alitaptap-android/keystore.properties")
+def keyProps = new Properties()
+if (keyFile.exists()) keyFile.withInputStream { keyProps.load(it) }
+
+android {
+    namespace 'io.github.salongazek.alitaptap'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'io.github.salongazek.alitaptap'
+        minSdk 26
+        targetSdk 35
+        versionCode 8
+        versionName '1.5'
+    }
+    signingConfigs {
+        release {
+            if (keyFile.exists()) {
+                storeFile file(keyProps.storeFile); storePassword keyProps.storePassword
+                keyAlias keyProps.keyAlias; keyPassword keyProps.keyPassword
+            }
+        }
+    }
+    buildTypes {
+        debug { applicationIdSuffix '.debug' }
+        release { signingConfig signingConfigs.release; minifyEnabled false }
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    kotlinOptions { jvmTarget = '17' }
+}
+
+dependencies { testImplementation 'junit:junit:4.13.2' }
