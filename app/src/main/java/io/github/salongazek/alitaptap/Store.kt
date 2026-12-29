@@ -14,7 +14,7 @@ import java.text.Collator
 
 class App(val key: String, val name: String, val component: ComponentName, val user: UserHandle, val fixed: Boolean) { val pkg: String get() = component.packageName }
 class Fav(val key: String, val name: String)
-/** A widget on a page; a height of FULL takes the whole page, and sized means it was resized by hand. With a kind it is one of Alitaptap's own, and its number is below zero. */
+/** A widget on a page; a height of FULL takes the whole page, and sized means its height was chosen by hand. With a kind it is one of Alitaptap's own, and its number is below zero. */
 class Placed(val id: Int, var h: Int, val kind: String? = null, var sized: Boolean = false) { companion object { const val FULL = -1 } }
 
 /** Everything that is remembered between starts. */

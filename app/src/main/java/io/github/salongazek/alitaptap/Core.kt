@@ -45,7 +45,23 @@ class Note(val text: String, val ticks: Set<Int>? = null) {
 }
 
 /** Amounts are whole cents, so nothing is lost to rounding. */
+/** Where money is kept. start is what was there before the first entry. */
+data class Account(val id: Int, val name: String, val start: Long)
+/** Money in (+) or out (-) of an account. A transfer has a second account, to, and its cents are always above zero. */
+data class Entry(val day: java.time.LocalDate, val cents: Long, val text: String, val acc: Int, val to: Int = 0) {
+    /** What it does to one account. */
+    fun on(id: Int): Long = (if (acc == id) (if (to != 0) -cents else cents) else 0) + if (to == id) cents else 0
+}
+
 object Money {
+    fun balance(a: Account, all: List<Entry>): Long = a.start + all.sumOf { it.on(a.id) }
+    /** Takes an account and its entries out. The other accounts keep the balance they had. */
+    fun without(id: Int, accounts: List<Account>, all: List<Entry>): Pair<List<Account>, List<Entry>> {
+        val (gone, left) = all.partition { it.acc == id || it.to == id }
+        return accounts.filter { it.id != id }.map { a -> a.copy(start = a.start + gone.sumOf { it.on(a.id) }) } to left
+    }
+    /** A balance as typed: empty is zero, and it may be below zero. */
+    fun signed(s: String): Long? { val t = s.trim(); return if (t.isEmpty() || t.replace(",", "").toBigDecimalOrNull()?.signum() == 0) 0 else if (t.startsWith("-")) parse(t.drop(1))?.let { -it } else parse(t) }
     fun parse(s: String): Long? = s.replace(",", "").trim().toBigDecimalOrNull()?.takeIf { it.signum() > 0 && it < java.math.BigDecimal(1_000_000_000_000L) }?.movePointRight(2)?.setScale(0, java.math.RoundingMode.HALF_UP)?.toLong()?.takeIf { it > 0 }
     fun show(cents: Long): String { val a = abs(cents); return (if (cents < 0) "-" else "") + String.format(java.util.Locale.US, "%,d", a / 100) + if (a % 100 == 0L) "" else ".%02d".format(java.util.Locale.US, a % 100) }
 }

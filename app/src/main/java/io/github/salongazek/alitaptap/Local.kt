@@ -25,7 +25,6 @@ import java.time.temporal.WeekFields
 import java.util.Locale
 
 private class Event(val day: LocalDate, val time: String, val text: String)
-private class Entry(val day: LocalDate, val cents: Long, val text: String)
 /** state: 0 to do, 1 in progress, 2 done. */
 private class Task(val text: String, val state: Int, val due: LocalDate?)
 private class Project(val name: String, val open: Boolean, val tasks: List<Task>)
@@ -59,20 +58,21 @@ class Form(private val kit: Kit, title: String, top: Int, private val save: () -
         addView(head); addView(kit.rule(), LayoutParams(-1, kit.px(2)))
         addView(PageScroll(kit.ctx).apply { addView(body) }, LayoutParams(-1, 0, 1f))
     }
-    fun field(label: String, value: String, size: Float = 21f, number: Boolean = false): Field {
+    fun field(label: String, value: String, size: Float = 21f, number: Boolean = false, minus: Boolean = false): Field {
         body.addView(kit.text(label, 15f, kit.th.muted), LayoutParams(-1, -2).apply { topMargin = kit.px(20) })
         val f = Field(kit, value, size).apply {
             inputType = if (number) InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-            if (number) keyListener = DigitsKeyListener.getInstance("0123456789.,"); typeface = Kit.medium(context)
+            if (number) keyListener = DigitsKeyListener.getInstance(if (minus) "-0123456789.," else "0123456789.,"); typeface = Kit.medium(context)
             contentDescription = label; setOnEditorActionListener { _, id, _ -> if (id == EditorInfo.IME_ACTION_NEXT) false else { save(); true } }
         }
         body.addView(f, LayoutParams(-1, -2)); body.addView(kit.rule(), LayoutParams(-1, kit.px(2))); if (first == null) first = f
         last?.let { it.imeOptions = it.imeOptions and EditorInfo.IME_MASK_ACTION.inv() or EditorInfo.IME_ACTION_NEXT }; last = f
         return f
     }
-    fun row(label: String, value: String, color: Int = kit.th.main, tap: (TextView) -> Unit) {
+    fun row(label: String, value: String, color: Int = kit.th.main, tap: (TextView) -> Unit): TextView {
         val right = kit.text(value, 18f, kit.th.dim)
         body.addView(LinearLayout(kit.ctx).apply { gravity = Gravity.CENTER_VERTICAL; addView(kit.text(label, 18f, color), LayoutParams(0, -1, 1f)); addView(right, LayoutParams(-2, -1)); setOnClickListener { hideKeyboard(); tap(right) } }, LayoutParams(-1, kit.px(54)).apply { topMargin = kit.px(4) })
+        return right
     }
     private fun keys() = kit.ctx.getSystemService(InputMethodManager::class.java)
     fun type() { val f = first ?: return; f.requestFocus(); f.post { keys().showSoftInput(f, 0) } }
@@ -110,7 +110,7 @@ class Locals(private val m: MainActivity) {
         val f = Form(kit, title, maxOf(kit.px(50), m.top + kit.px(2))) { if (keep()) { m.close(); m.refill() } }
         keep = build(f); f.inset(m.bottom); m.push(MainActivity.Over("form", f)); f.type()
     }
-    private fun Form.delete(run: () -> Unit) = row("Delete", "", th.red) { v -> m.menu(v, emptyList(), listOf(MainActivity.Item("Keep") {}, MainActivity.Item("Delete for good", th.red) { m.close(); run(); m.refill() })) }
+    private fun Form.delete(sure: String = "Delete for good", run: () -> Unit) = row("Delete", "", th.red) { v -> m.menu(v, emptyList(), listOf(MainActivity.Item("Keep") {}, MainActivity.Item(sure, th.red) { m.close(); run(); m.refill() })) }
     private fun near(d: LocalDate): String { val now = LocalDate.now(); return when (d) { now -> "Today"; now.plusDays(1) -> "Tomorrow"; now.minusDays(1) -> "Yesterday"; else -> d.format(DateTimeFormatter.ofPattern(if (d > now.minusDays(300) && d < now.plusDays(300)) "MMM d" else "MMM d, yyyy")) } }
     private fun look() = if (th.light) android.R.style.Theme_Material_Light_Dialog else android.R.style.Theme_Material_Dialog
     private fun pick(d: LocalDate, done: (LocalDate) -> Unit) = DatePickerDialog(m, look(), { _, y, mo, day -> done(LocalDate.of(y, mo + 1, day)) }, d.year, d.monthValue - 1, d.dayOfMonth).show()
@@ -180,36 +180,86 @@ class Locals(private val m: MainActivity) {
 
     // ---- money
 
-    private var entries: List<Entry>
-        get() = list(MONEY, "e").map { Entry(day(it)!!, it.getLong("a"), it.optString("t")) }
-        set(v) = store.setLocal(MONEY, JSONObject().put("e", JSONArray(v.sortedByDescending { it.day }.map { JSONObject().put("d", "${it.day}").put("a", it.cents).put("t", it.text) })))
+    private val accounts: List<Account> get() = list(MONEY, "a").map { Account(it.getInt("i"), it.getString("n"), it.optLong("s")) }.ifEmpty { listOf(Account(1, "Cash", 0)) }
+    private val entries: List<Entry> get() = accounts[0].id.let { first -> list(MONEY, "e").map { Entry(day(it)!!, it.getLong("a"), it.optString("t"), it.optInt("c", first), it.optInt("x")) } }
+    private fun keep(a: List<Account> = accounts, e: List<Entry> = entries, last: Int = store.local(MONEY).optInt("l")) = store.setLocal(MONEY, JSONObject().put("l", last)
+        .put("a", JSONArray(a.map { JSONObject().put("i", it.id).put("n", it.name).put("s", it.start) }))
+        .put("e", JSONArray(e.sortedByDescending { it.day }.map { JSONObject().put("d", "${it.day}").put("a", it.cents).put("t", it.text).put("c", it.acc).put("x", it.to) })))
+    private fun name(id: Int) = accounts.firstOrNull { it.id == id }?.name.orEmpty()
+    private fun last() = store.local(MONEY).optInt("l").let { l -> accounts.firstOrNull { it.id == l } ?: accounts[0] }.id
+    /** The account whose page is open, or 0 for all of them. */
+    private var viewing = 0
+    private fun again() { if (m.isOpen("money")) showMoney(viewing) }
+
+    private fun pair(name: String, cents: Long, size: Float) = LinearLayout(m).apply { orientation = LinearLayout.VERTICAL; addView(kit.text(name, 15f, th.muted)); addView(kit.text(Money.show(cents), size).apply { setPadding(0, kit.px(5), 0, 0) }) }
     private fun money(v: LocalView) {
-        val all = entries; val now = YearMonth.now(); val here = all.filter { YearMonth.from(it.day) == now }
-        if (all.isEmpty()) head(v, "MONEY") else head(v, "MONEY", Triple("all", "All entries") { showMoney() })
-        fun pair(name: String, cents: Long, size: Float) = LinearLayout(m).apply { orientation = LinearLayout.VERTICAL; addView(kit.text(name, 15f, th.muted)); addView(kit.text(Money.show(cents), size).apply { setPadding(0, kit.px(5), 0, 0) }) }
-        v.addView(pair("Balance", all.sumOf { it.cents }, 32f), LinearLayout.LayoutParams(-1, -2).apply { topMargin = kit.px(6) })
+        val all = entries; val acc = accounts; val now = YearMonth.now(); val here = all.filter { YearMonth.from(it.day) == now && it.to == 0 }
+        if (all.isEmpty()) head(v, "MONEY") else head(v, "MONEY", Triple("all", "All entries") { showMoney(0) })
+        v.addView(pair("Balance", acc.sumOf { Money.balance(it, all) }, 32f), LinearLayout.LayoutParams(-1, -2).apply { topMargin = kit.px(6) })
         v.addView(LinearLayout(m).apply {
             addView(pair("In this month", here.filter { it.cents > 0 }.sumOf { it.cents }, 19f), LinearLayout.LayoutParams(0, -2, 1f)); addView(pair("Out this month", -here.filter { it.cents < 0 }.sumOf { it.cents }, 19f), LinearLayout.LayoutParams(0, -2, 1f))
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = kit.px(16) })
+        val buttons = listOfNotNull(button("+ Income") { entry(true, null) }, button("- Expense") { entry(false, null) }, if (acc.size > 1) button("Transfer") { transfer(null) } else null)
+        v.addView(LinearLayout(m).apply { buttons.forEachIndexed { i, b -> addView(b, LinearLayout.LayoutParams(0, kit.px(50), 1f).apply { if (i > 0) leftMargin = kit.px(8) }) } }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = kit.px(18); bottomMargin = kit.px(8) })
         v.addView(LinearLayout(m).apply {
-            addView(button("+ Income") { entry(true, null) }, LinearLayout.LayoutParams(0, kit.px(50), 1f).apply { rightMargin = kit.px(10) }); addView(button("- Expense") { entry(false, null) }, LinearLayout.LayoutParams(0, kit.px(50), 1f))
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = kit.px(18); bottomMargin = kit.px(8) })
-        for (e in all.take(4)) entryLine(v, e)
+            gravity = Gravity.CENTER_VERTICAL; addView(kit.text("Accounts", 15f, th.muted), LinearLayout.LayoutParams(0, -1, 1f))
+            addView(kit.text("add", 17f, th.muted).apply { gravity = Gravity.CENTER; setPadding(kit.px(24), 0, 0, 0); contentDescription = "Add an account"; setOnClickListener { account(null) } }, LinearLayout.LayoutParams(-2, -1))
+        }, LinearLayout.LayoutParams(-1, kit.px(44)))
+        for (a in acc) Money.balance(a, all).let { b -> line(v, a.name, Money.show(b), th.main, if (b < 0) th.red else th.main) { showMoney(a.id) } }
+        if (all.isNotEmpty()) m.rule(v, 8, 4)
+        for (e in all.take(4)) entryLine(v, e, 0)
     }
-    private fun entryLine(to: LinearLayout, e: Entry) = line(to, e.text.ifEmpty { if (e.cents > 0) "Income" else "Expense" }, (if (e.cents > 0) "+" else "") + Money.show(e.cents), th.main, if (e.cents > 0) th.main else th.amber) { entry(e.cents > 0, e) }
-    private fun showMoney(): Unit = m.sheet("money", "MONEY") { b ->
-        entries.groupBy { YearMonth.from(it.day) }.toSortedMap(reverseOrder()).forEach { (mo, l) ->
-            b.addView(LinearLayout(m).apply { addView(kit.text(mo.format(DateTimeFormatter.ofPattern("MMMM yyyy")), 17f, th.muted), LinearLayout.LayoutParams(0, -2, 1f)); addView(kit.text(Money.show(l.sumOf { it.cents }), 17f, th.muted)) }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = kit.px(20) }); m.rule(b, 8, 4)
-            l.groupBy { it.day }.forEach { (d, es) -> b.addView(kit.text(near(d), 14f, th.muted), LinearLayout.LayoutParams(-1, -2).apply { topMargin = kit.px(8) }); es.forEach { entryLine(b, it) } }
+    /** seen: the account it is listed under, or 0. */
+    private fun entryLine(to: LinearLayout, e: Entry, seen: Int) {
+        if (e.to != 0) {
+            val way = when (seen) { 0 -> "${name(e.acc)} > ${name(e.to)}"; e.acc -> "To ${name(e.to)}"; else -> "From ${name(e.acc)}" }; val c = if (seen == 0) e.cents else e.on(seen)
+            line(to, way + if (e.text.isEmpty()) "" else ", ${e.text}", (if (seen != 0 && c > 0) "+" else "") + Money.show(c), th.main, th.muted) { transfer(e) }
+        } else line(to, e.text.ifEmpty { if (e.cents > 0) "Income" else "Expense" }, (if (e.cents > 0) "+" else "") + Money.show(e.cents), th.main, if (e.cents > 0) th.main else th.amber) { entry(e.cents > 0, e) }
+    }
+    private fun showMoney(id: Int) {
+        viewing = id; val a = accounts.firstOrNull { it.id == id }
+        m.sheet("money", a?.name?.uppercase() ?: "MONEY") { b ->
+            if (a != null) b.addView(LinearLayout(m).apply {
+                gravity = Gravity.BOTTOM; addView(pair("Balance", Money.balance(a, entries), 26f), LinearLayout.LayoutParams(0, -2, 1f))
+                addView(kit.text("edit", 17f, th.muted).apply { setPadding(kit.px(30), kit.px(14), 0, kit.px(4)); contentDescription = "Edit ${a.name}"; setOnClickListener { account(a) } })
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = kit.px(8) })
+            entries.filter { a == null || it.acc == id || it.to == id }.groupBy { YearMonth.from(it.day) }.toSortedMap(reverseOrder()).forEach { (mo, l) ->
+                val sum = l.sumOf { if (a != null) it.on(id) else if (it.to != 0) 0 else it.cents }
+                b.addView(LinearLayout(m).apply { addView(kit.text(mo.format(DateTimeFormatter.ofPattern("MMMM yyyy")), 17f, th.muted), LinearLayout.LayoutParams(0, -2, 1f)); addView(kit.text(Money.show(sum), 17f, th.muted)) }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = kit.px(20) }); m.rule(b, 8, 4)
+                l.groupBy { it.day }.forEach { (d, es) -> b.addView(kit.text(near(d), 14f, th.muted), LinearLayout.LayoutParams(-1, -2).apply { topMargin = kit.px(8) }); es.forEach { entryLine(b, it, id) } }
+            }
         }
     }
+    private fun Form.account(label: String, now: () -> Int, set: (Int) -> Unit) = row(label, name(now())) { v -> m.menu(v, emptyList(), accounts.map { a -> MainActivity.Item(a.name) { set(a.id); v.text = a.name } }) }
     private fun entry(income: Boolean, old: Entry?) = form(if (income) "INCOME" else "EXPENSE") { f ->
-        var d = old?.day ?: LocalDate.now(); fun others() = entries.toMutableList().apply { if (old != null) indexOfFirst { it.day == old.day && it.cents == old.cents && it.text == old.text }.let { if (it >= 0) removeAt(it) } }
-        fun again() { if (m.isOpen("money")) showMoney() }
+        var d = old?.day ?: LocalDate.now(); var acc = old?.acc ?: last(); fun others() = if (old == null) entries else entries - old
         val much = f.field("amount", old?.let { Money.show(kotlin.math.abs(it.cents)) }.orEmpty(), 30f, true); val what = f.field(if (income) "from" else "for", old?.text.orEmpty())
+        if (accounts.size > 1) f.account("Account", { acc }) { acc = it }
         f.row("Date", near(d)) { v -> pick(d) { d = it; v.text = near(d) } }
-        if (old != null) f.delete { entries = others(); again() }
-        ;{ val c = Money.parse(much.text.toString()); if (c == null) false else { entries = listOf(Entry(d, if (income) c else -c, what.text.toString().trim())) + others(); again(); true } }
+        if (old != null) f.delete { keep(e = others()); again() }
+        ;{ val c = Money.parse(much.text.toString()); if (c == null) false else { keep(e = listOf(Entry(d, if (income) c else -c, what.text.toString().trim(), acc)) + others(), last = acc); again(); true } }
+    }
+    private fun transfer(old: Entry?) = form("TRANSFER") { f ->
+        var d = old?.day ?: LocalDate.now(); var from = old?.acc ?: last(); var to = old?.to ?: accounts.first { it.id != from }.id; fun others() = if (old == null) entries else entries - old
+        val much = f.field("amount", old?.let { Money.show(it.cents) }.orEmpty(), 30f, true)
+        lateinit var a: TextView; lateinit var b: TextView
+        // Picking the account that is on the other side swaps the two.
+        fun set(x: Int, first: Boolean) { val was = if (first) from else to; if (first) { if (x == to) to = was; from = x } else { if (x == from) from = was; to = x }; a.text = name(from); b.text = name(to) }
+        fun choose(v: View, first: Boolean) = m.menu(v, emptyList(), accounts.map { x -> MainActivity.Item(x.name) { set(x.id, first) } })
+        a = f.row("From", name(from)) { choose(it, true) }; b = f.row("To", name(to)) { choose(it, false) }
+        f.row("Date", near(d)) { v -> pick(d) { d = it; v.text = near(d) } }
+        val what = f.field("note", old?.text.orEmpty())
+        if (old != null) f.delete { keep(e = others()); again() }
+        ;{ val c = Money.parse(much.text.toString()); if (c == null) false else { keep(e = listOf(Entry(d, c, what.text.toString().trim(), from, to)) + others()); again(); true } }
+    }
+    private fun account(old: Account?) = form("ACCOUNT") { f ->
+        val was = old?.let { Money.balance(it, entries) } ?: 0L
+        val name = f.field("name", old?.name.orEmpty()); val much = f.field("balance", if (old == null) "" else Money.show(was), 30f, true, true)
+        if (old != null && accounts.size > 1) f.delete("Delete with its entries") { Money.without(old.id, accounts, entries).let { (a, e) -> keep(a, e) }; m.close() }
+        ;{
+            val n = name.text.toString().trim(); val c = Money.signed(much.text.toString()); val all = accounts
+            if (n.isEmpty() || c == null) false else { keep(if (old == null) all + Account(all.maxOf { it.id } + 1, n, c) else all.map { if (it.id == old.id) it.copy(name = n, start = it.start + c - was) else it }); again(); true }
+        }
     }
 
     // ---- projects

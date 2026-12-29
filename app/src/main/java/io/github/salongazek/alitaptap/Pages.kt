@@ -9,6 +9,7 @@ import android.graphics.Paint
 import android.os.Build
 import android.os.Bundle
 import android.util.SizeF
+import android.os.SystemClock
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.VelocityTracker
@@ -18,6 +19,7 @@ import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
 import android.widget.AbsListView
 import android.widget.FrameLayout
+import android.widget.ListView
 import android.widget.ScrollView
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -72,19 +74,22 @@ class Pager(ctx: Context, private val swipeUp: () -> Unit, private val holdEmpty
 class PageScroll(ctx: Context) : ScrollView(ctx) {
     var locked = false
     init { isVerticalScrollBarEnabled = false; overScrollMode = OVER_SCROLL_NEVER }
-    private fun listAt(v: View, x: Int, y: Int, size: Float = 1f): Boolean {
-        if (v is AbsListView && (v.canScrollVertically(1) || v.canScrollVertically(-1))) return true
-        if (v !is ViewGroup) return false
+    private fun listAt(v: View, x: Int, y: Int, size: Float = 1f): View? {
+        if (v is AbsListView && (v.canScrollVertically(1) || v.canScrollVertically(-1))) return v
+        if (v !is ViewGroup) return null
         val at = IntArray(2)
-        return (0 until v.childCount).any { val c = v.getChildAt(it); val s = size * c.scaleX; c.getLocationOnScreen(at); c.isShown && x >= at[0] && x < at[0] + c.width * s && y >= at[1] && y < at[1] + c.height * s && listAt(c, x, y, s) }
+        return (0 until v.childCount).firstNotNullOfOrNull { val c = v.getChildAt(it); val s = size * c.scaleX; c.getLocationOnScreen(at); if (c.isShown && x >= at[0] && x < at[0] + c.width * s && y >= at[1] && y < at[1] + c.height * s ) listAt(c, x, y, s) else null }
     }
-    private var leave = false
+    private var list: View? = null; private var y0 = 0f
     /** Where to be scrolled to, once there is something to scroll. */
     var start = 0
     override fun onLayout(c: Boolean, l: Int, t: Int, r: Int, b: Int) { super.onLayout(c, l, t, r, b); if (start > 0) { val y = start; start = 0; scrollTo(0, y) } }
     override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
-        if (e.actionMasked == MotionEvent.ACTION_DOWN) leave = listAt(this, e.rawX.toInt(), e.rawY.toInt())
-        return !leave && !locked && super.onInterceptTouchEvent(e)
+        if (locked) return false
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) { list = listAt(this, e.rawX.toInt(), e.rawY.toInt()); y0 = e.y }
+        // A list that is already at its end lets the page move on.
+        if (e.actionMasked == MotionEvent.ACTION_MOVE && list?.canScrollVertically(if (e.y < y0) 1 else -1) == true) return false
+        return super.onInterceptTouchEvent(e)
     }
 }
 
@@ -105,11 +110,33 @@ class WidgetCell(private val kit: Kit, val content: View, val item: Placed, priv
         setMeasuredDimension(MeasureSpec.getSize(w), MeasureSpec.getSize(h))
         content.measure(MeasureSpec.makeMeasureSpec((measuredWidth / scale).roundToInt(), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec((measuredHeight / scale).roundToInt(), MeasureSpec.EXACTLY))
     }
-    /** Called once, when the widget turns out to hold a list. */
-    var onList: (() -> Unit)? = null
-    private fun hasList(v: View): Boolean = v is AbsListView || v is ViewGroup && (0 until v.childCount).any { hasList(v.getChildAt(it)) }
-    override fun onLayout(c: Boolean, l: Int, t: Int, r: Int, b: Int) { content.layout(0, 0, content.measuredWidth, content.measuredHeight); onList?.let { if (hasList(content)) { onList = null; post(it) } } }
-    override fun onDetachedFromWindow() { removeCallbacks(fire); super.onDetachedFromWindow() }
+    /** The most a widget with a list may grow to, or 0 to leave its height alone. Such a widget is as tall as its rows. */
+    var most = 0
+    var fitted: (() -> Unit)? = null
+    private var lastFit = 0; private var fitBefore = 0; private var fitAt = 0L; private var flips = 0
+    private val fit = Runnable { need()?.let { if (it < height) become(it) } }
+    fun list(v: View = content): ListView? = if (v is ListView) v.takeIf { it.visibility == VISIBLE } else if (v is ViewGroup) (0 until v.childCount).firstNotNullOfOrNull { list(v.getChildAt(it)) } else null
+    /** How tall it has to be to show every row. Rows out of sight count as an average one. */
+    private fun need(): Int? {
+        val l = list() ?: return null; val n = l.count; val seen = l.childCount; var top = 0; var v: View = l
+        while (v !== content) { top += v.top; v = v.parent as? View ?: return null }
+        val rows = if (n == 0) 0f else if (seen == 0) n * 40f * kit.u / scale else (0 until seen).sumOf { l.getChildAt(it).height } * n / seen.toFloat()
+        val below = maxOf(0, content.height - top - l.height)
+        return ((top + l.paddingTop + rows + l.dividerHeight * maxOf(0, n - 1) + l.paddingBottom + below) * scale).roundToInt().coerceIn(kit.px(48), maxOf(kit.px(48), most))
+    }
+    private fun become(h: Int) {
+        if (abs(h - height) < 2) return
+        // Some widgets answer every height with another one. Going back and forth is fine, but not without end.
+        val now = SystemClock.uptimeMillis(); flips = if (h == fitBefore && now - fitAt < 1500) flips + 1 else 0; if (flips > 5) return
+        fitAt = now; fitBefore = lastFit; lastFit = h; item.h = (h / kit.u).roundToInt(); layoutParams.height = h; requestLayout(); fitted?.invoke()
+    }
+    override fun onLayout(c: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        content.layout(0, 0, content.measuredWidth, content.measuredHeight); if (most == 0 || resizing) return
+        // Growing is done at once. Shrinking waits until the rows have settled, longer when there are none yet, so a page being drawn doesn't jump.
+        removeCallbacks(fit); val n = need() ?: return
+        if (n > height) post { if (most > 0 && !resizing) need()?.let { if (it > height) become(it) } } else if (n < height) postDelayed(fit, if (list()!!.count == 0) 2500L else 300L)
+    }
+    override fun onDetachedFromWindow() { removeCallbacks(fire); removeCallbacks(fit); super.onDetachedFromWindow() }
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) { if (!resizing) tell() }
     fun tell() {
         val v = content as? AppWidgetHostView ?: return; val d = resources.displayMetrics.density * scale; val w = width / d; val h = height / d; if (w <= 0) return

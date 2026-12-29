@@ -52,6 +52,16 @@ class CoreTest {
         assertEquals(125050L, Money.parse("1,250.50")); assertEquals(500L, Money.parse(" 5 ")); assertNull(Money.parse("")); assertNull(Money.parse("0")); assertNull(Money.parse(".")); assertNull(Money.parse("-4"))
         assertEquals("1,250.50", Money.show(125050)); assertEquals("-5", Money.show(-500)); assertEquals("-0.05", Money.show(-5)); assertEquals("0", Money.show(0))
     }
+    @Test fun accountsAndTransfers() {
+        val d = java.time.LocalDate.of(2026, 12, 30); val cash = Account(1, "Cash", 0); val bank = Account(2, "Bank", 100000)
+        val all = listOf(Entry(d, 50000, "pay", 1), Entry(d, -2000, "food", 1), Entry(d, 30000, "", 2, 1), Entry(d, 1000, "", 1, 2))
+        assertEquals(77000L, Money.balance(cash, all)); assertEquals(71000L, Money.balance(bank, all))
+        // A transfer never changes the total.
+        assertEquals(100000L + 48000L, Money.balance(cash, all) + Money.balance(bank, all))
+        // Deleting an account leaves the other one's balance alone.
+        val (a, e) = Money.without(2, listOf(cash, bank), all); assertEquals(1, a.size); assertEquals(2, e.size); assertEquals(77000L, Money.balance(a[0], e))
+        assertEquals(0L, Money.signed("")); assertEquals(0L, Money.signed("0")); assertEquals(-550L, Money.signed("-5.50")); assertEquals(125000L, Money.signed("1,250")); assertNull(Money.signed("-")); assertNull(Money.signed("1-2"))
+    }
     @Test fun monthsAreWholeWeeks() {
         val sun = java.time.DayOfWeek.SUNDAY; val mon = java.time.DayOfWeek.MONDAY
         for (i in 0L..60L) for (f in listOf(sun, mon)) { val m = java.time.YearMonth.of(2026, 1).plusMonths(i); val d = monthDays(m, f); assertEquals(0, d.size % 7); assertEquals(f, d[0].dayOfWeek); assertTrue(m.atDay(1) in d.take(7)); assertTrue(m.atEndOfMonth() in d.takeLast(7)) }

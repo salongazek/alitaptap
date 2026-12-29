@@ -403,18 +403,19 @@ class MainActivity : Activity() {
             row(body, "Widgets", "") { showAdd(n) }; row(body, "Note", "") { newNote(n, false) }; row(body, "Checklist", "") { newNote(n, true) }
             return PageScroll(this).apply { addView(body) }
         }
-        val whole = root.height - high - extra() - kit.px(60)
+        // A full page still leaves "add" in sight under it.
+        val whole = root.height - high - extra() - kit.px(60 + 14 + 54)
         for (w in mine) {
             if (w.kind != null) { body.addView(WidgetCell(kit, own.view(w.kind, w.id), w, ::widgetMenu) {}, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = kit.px(26) }); continue }
             val info = widgets.getAppWidgetInfo(w.id)
+            // Widgets that know Alitaptap (Pocket) dress for this theme.
+            if (info != null && widgets.getAppWidgetOptions(w.id).getString("theme") != kit.th.id) widgets.updateAppWidgetOptions(w.id, Bundle().apply { putString("theme", kit.th.id) })
             val v: View = if (info != null) host.createView(applicationContext, w.id, info).apply { setPadding(0, 0, 0, 0) } else kit.text("Unavailable", 17f, kit.th.muted).apply { gravity = Gravity.CENTER }
             val cell = WidgetCell(kit, v, w, ::widgetMenu) { stopResize() }
-            // A list can always use the room, so alone on its page it gets all of it, unless it was resized by hand.
-            if (mine.size == 1 && w.h != Placed.FULL && !w.sized) cell.onList = { w.h = Placed.FULL; savePage(cell); fillPages() }
+            // A widget with a list is as tall as its rows, up to a whole page, unless its size was chosen by hand.
+            if (!w.sized) { cell.most = whole; cell.fitted = { savePage(cell) } }
             body.addView(cell, LinearLayout.LayoutParams(-1, if (w.h == Placed.FULL) whole else kit.px(w.h)).apply { bottomMargin = kit.px(14) })
         }
-        // A widget that has the page to itself needs no room below it.
-        if (mine.size == 1 && mine[0].h == Placed.FULL) { body.setPadding(body.paddingLeft, high, body.paddingRight, extra() + kit.px(46)); return PageScroll(this).apply { addView(body) } }
         body.addView(kit.text("add", 17f, kit.th.muted, 54f).apply { setPadding(kit.px(11), 0, kit.px(30), 0); contentDescription = "Add a widget"; setOnClickListener { showAdd(n) } }, LinearLayout.LayoutParams(-2, kit.px(54)))
         return PageScroll(this).apply { addView(body) }
     }
@@ -422,7 +423,7 @@ class MainActivity : Activity() {
         val p = store.pages.indexOfFirst { r -> r.any { it.id == c.item.id } }; if (p < 0) return; val i = store.pages[p].indexOfFirst { it.id == c.item.id }
         fun move(d: Int) { store.pages = store.pages.mapIndexed { q, r -> if (q == p) r.toMutableList().apply { add(i + d, removeAt(i)) } else r }; fillPages() }
         val kind = c.item.kind; val items = ArrayList<Item>()
-        if (kind == null) { items += Item("Resize") { sizing = c; c.resizing = true }; if (c.item.h != Placed.FULL) items += Item("Full page") { c.item.h = Placed.FULL; savePage(c); fillPages() } } else if (kind == Locals.TODO) items += Item("Rename") { own.rename(c.item.id) }
+        if (kind == null) { items += Item("Resize") { sizing = c; c.resizing = true }; if (c.item.h != Placed.FULL) items += Item("Full page") { c.item.h = Placed.FULL; c.item.sized = true; savePage(c); fillPages() }; if (c.item.sized && c.list() != null) items += Item("Fit") { c.item.h = (c.height / kit.u).roundToInt(); c.item.sized = false; savePage(c); fillPages() } } else if (kind == Locals.TODO) items += Item("Rename") { own.rename(c.item.id) }
         if (i > 0) items += Item("Move up") { move(-1) }
         if (i < store.pages[p].size - 1) items += Item("Move down") { move(1) }
         fun remove() { store.pages = store.pages.map { r -> r.filter { it.id != c.item.id } }; if (kind == null) host.deleteAppWidgetId(c.item.id) else own.removed(kind, c.item.id); fillPages() }
